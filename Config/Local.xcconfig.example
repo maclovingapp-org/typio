@@ -1,0 +1,5 @@
+// Copy to Config/Local.xcconfig (gitignored) for personal build settings.
+// Signing is configured in Config/Typio.xcconfig and needs nothing here.
+//
+// Example: build without iCloud sync (no provisioning profile needed).
+// CODE_SIGN_ENTITLEMENTS =

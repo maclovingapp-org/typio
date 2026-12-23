@@ -1,0 +1,29 @@
+// Shared build settings for every Typio target.
+//
+// Signed automatically with the Macloving / Studio developer team.
+// Debug builds use Apple Development; Tools/release.sh exports Release
+// builds with Developer ID for direct download. A stable team signature
+// keeps macOS's Accessibility permission valid across updates.
+//
+// Personal overrides go in Config/Local.xcconfig (gitignored).
+
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
+DEVELOPMENT_TEAM =
+
+// Apple silicon only. Every target builds arm64; Tools/thin-frameworks.sh
+// strips the Intel slices from embedded frameworks (Sparkle ships universal).
+ARCHS = arm64
+
+// The app target (not the tests) signs with Config/Typio.entitlements:
+// iCloud sync through CloudKit container iCloud.com.macloving.typio, push,
+// which is how CloudKit tells Typio another Mac changed something, and the
+// Keychain group com.airlystudio.macloving that Macloving apps share.
+
+// Sparkle updates come from Macloving (MaclovingKit sets the feed,
+// https://macloving.app/api/v1/apps/typio/appcast.xml). Releases are signed
+// with the EdDSA key in the login Keychain (account "typio"); this is its
+// public half.
+TYPIO_SPARKLE_PUBLIC_KEY = vVxyXmIuCQfLD47VH+I/CRxn38utvF52r4QSW7GT5Ao=
+
+#include? "Local.xcconfig"

@@ -1,0 +1,67 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon[\r]
+._*
+.Spotlight-V100
+.Trashes
+
+# Xcode — user-specific state
+xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.xcuserdatad/
+project.xcworkspace/xcuserdata/
+IDEWorkspaceChecks.plist
+
+# Build output
+build/
+# Signed, notarized release artifacts (Tools/release.sh)
+dist/
+DerivedData/
+*.xcarchive
+*.dSYM
+*.dSYM.zip
+*.ipa
+*.app
+*.hmap
+*.o
+*.xcresult
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/*/.build/
+Packages/*/.swiftpm/
+Package.resolved.local
+
+# Local configuration (signing team, personal overrides)
+Config/Local.xcconfig
+*.local.xcconfig
+
+# Secrets — never commit these
+.env
+.env.*
+*.pem
+*.p8
+*.p12
+*.cer
+*.certSigningRequest
+*.key
+*.mobileprovision
+*.provisionprofile
+AuthKey_*.p8
+secrets/
+
+# Temporary files
+*.swp
+*.swo
+*~
+*.tmp
+*.log
+.idea/
+.vscode/
+graphify-out/
