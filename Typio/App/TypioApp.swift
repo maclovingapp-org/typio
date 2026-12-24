@@ -39,7 +39,9 @@ struct TypioApp: App {
             stateDirectory: TypioModelContainer.storeURL.deletingLastPathComponent().appending(path: "Sync", directoryHint: .isDirectory),
             device: SyncDevice.current,
             stats: stats,
-            isAvailable: !TypioModelContainer.isRunningTests && (!TypioModelContainer.usesSampleData || Self.allowsSampleSync)
+            // Never with the empty stand-in library: sync would take every snippet
+            // for deleted and delete them on the other Macs too.
+            isAvailable: launch.failure == nil && !TypioModelContainer.isRunningTests && (!TypioModelContainer.usesSampleData || Self.allowsSampleSync)
         )
         let coordinator = AppCoordinator(
             libraryModel: libraryModel,
@@ -96,11 +98,13 @@ struct TypioApp: App {
         .modelContainer(container)
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: Layout.Window.defaultWidth, height: Layout.Window.defaultHeight)
+        // Unit tests run inside the app and must not open windows.
+        .defaultLaunchBehavior(TypioModelContainer.isRunningTests ? .suppressed : .automatic)
         .commands {
             TypioCommands(model: libraryModel, coordinator: coordinator)
         }
 
-        MenuBarExtra(isInserted: $showsMenuBarIcon) {
+        MenuBarExtra(isInserted: TypioModelContainer.isRunningTests ? .constant(false) : $showsMenuBarIcon) {
             MenuBarContent(coordinator: coordinator, expansion: expansion)
                 .modelContainer(container)
         } label: {

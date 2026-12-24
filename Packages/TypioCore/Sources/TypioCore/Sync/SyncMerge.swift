@@ -1,5 +1,14 @@
 import Foundation
 
+extension Int {
+    /// Adds counts read from a file, which may hold absurd numbers. The result is
+    /// capped well below `Int.max`, so counting on from it can't overflow either.
+    func addingClamped(_ other: Int) -> Int {
+        let limit = 1_000_000_000_000_000
+        return Swift.min(Swift.max(self, 0), limit) + Swift.min(Swift.max(other, 0), limit)
+    }
+}
+
 /// How libraries from several Macs become one.
 ///
 /// Every item carries `modifiedAt`, the moment its current version was made.
@@ -122,15 +131,18 @@ public enum SyncMerge {
     /// Mac (the onboarding example, say). They're dropped from this Mac on
     /// first connection, so merging doesn't leave pairs of duplicates.
     public static func duplicatesOnFirstConnection(local: SyncContent, folder: SyncContent) -> Set<UUID> {
-        let remote = folder.snippets.values.filter { local.snippets[$0.id] == nil }
-        var unclaimed = remote
+        // Counted by what they expand to, so two large libraries meet in one pass each.
+        var unclaimed: [[String]: Int] = [:]
+        for snippet in folder.snippets.values where local.snippets[snippet.id] == nil {
+            unclaimed[[snippet.name, snippet.shortcut, snippet.content], default: 0] += 1
+        }
         var duplicates: Set<UUID> = []
         for snippet in local.snippets.values.sorted(by: { $0.id.uuidString < $1.id.uuidString })
         where folder.snippets[snippet.id] == nil {
-            if let match = unclaimed.firstIndex(where: { $0.looksLike(snippet) }) {
-                duplicates.insert(snippet.id)
-                unclaimed.remove(at: match)
-            }
+            let likeness = [snippet.name, snippet.shortcut, snippet.content]
+            guard let remaining = unclaimed[likeness], remaining > 0 else { continue }
+            duplicates.insert(snippet.id)
+            unclaimed[likeness] = remaining - 1
         }
         return duplicates
     }
@@ -144,7 +156,7 @@ public enum SyncMerge {
             for (id, use) in usage {
                 let current = total[id] ?? SyncUsage(count: 0, lastUsedAt: nil)
                 total[id] = SyncUsage(
-                    count: current.count + use.count,
+                    count: current.count.addingClamped(use.count),
                     lastUsedAt: [current.lastUsedAt, use.lastUsedAt].compactMap { $0 }.max()
                 )
             }

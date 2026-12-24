@@ -154,6 +154,13 @@ final class LibraryIndex {
         return records
     }
 
+    /// The records, or `nil` when the library couldn't be read. Sync must not
+    /// take a failed read for an empty library: it would delete everything elsewhere.
+    var recordsIfLoaded: [SnippetRecord]? {
+        let records = recordsIncludingUsage
+        return isLoaded ? records : nil
+    }
+
     func groupName(for id: UUID?) -> String {
         id.flatMap { groupNames[$0] } ?? ""
     }
@@ -181,14 +188,16 @@ final class LibraryIndex {
 
     private func reload(notify: Bool = true) {
         loadCount += 1
-        isLoaded = true
         let snippets: [Snippet]
         do {
             snippets = try context.fetch(FetchDescriptor<Snippet>())
         } catch {
             logger.error("Couldn't load the library: \(error)")
+            // Tried again the next time the library is read.
+            isLoaded = false
             return
         }
+        isLoaded = true
         var records: [PersistentIdentifier: SnippetRecord] = [:]
         records.reserveCapacity(snippets.count)
         for snippet in snippets {

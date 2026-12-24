@@ -8,12 +8,15 @@ extension ModelContext {
     /// throwing. Skipping empty saves matters: every save refreshes each
     /// query in the window. A failed save keeps its changes in the context,
     /// so the next successful save still writes them.
-    func saveChanges() {
-        guard hasChanges else { return }
+    @discardableResult
+    func saveChanges() -> Bool {
+        guard hasChanges else { return true }
         do {
             try save()
+            return true
         } catch {
             Self.saveLogger.error("Couldn't save the library: \(error)")
+            return false
         }
     }
 }

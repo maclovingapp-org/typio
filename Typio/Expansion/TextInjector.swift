@@ -25,6 +25,8 @@ nonisolated final class TextInjector: Sendable {
         /// Whether the shortcut's last keystroke still has to reach the app.
         let waitsForKeystroke: Bool
         let bundleIdentifier: String?
+        /// Taken before the first change; lost if the keystroke monitor gave up waiting.
+        var claim = ExpansionClaim()
     }
 
     private let queue = DispatchQueue(label: "app.typio.injector", qos: .userInteractive)
@@ -68,7 +70,11 @@ nonisolated final class TextInjector: Sendable {
             case .replaced:
                 resendKey(for: job.delimiter, with: keyboard)
                 return charactersSaved
+            case .abandoned:
+                return nil
             case .secure, .mismatch:
+                // Given up already: the delimiter has been let go with the rest.
+                guard job.claim.commit() else { return nil }
                 // Never guess: leave the text exactly as the user typed it.
                 logger.notice("Skipped expansion in \(job.bundleIdentifier ?? "unknown app", privacy: .public): text before the caret didn't match")
                 resendDelimiter(job.delimiter, with: keyboard)
@@ -78,10 +84,13 @@ nonisolated final class TextInjector: Sendable {
             }
         }
 
-        keyboard.deleteBackward(job.typed.count)
+        // The clipboard first: it needs the main thread, which may be busy, and nothing
+        // may be deleted if the monitor stops waiting for it.
         DispatchQueue.main.sync {
             MainActor.assumeIsolated { clipboard.placeTemporarily(text) }
         }
+        guard job.claim.commit() else { return nil }
+        keyboard.deleteBackward(job.typed.count)
         keyboard.paste()
         if placesCaret, let after = rendered.charactersAfterCaret {
             let presses = after + trailing.count
@@ -112,7 +121,7 @@ nonisolated final class TextInjector: Sendable {
         var outcome = AccessibilityTextReplacer.Outcome.unsupported
         for attempt in 0..<Self.accessibilityAttempts(for: job) {
             if attempt > 0 { Thread.sleep(forTimeInterval: 0.012) }
-            outcome = AccessibilityTextReplacer.replace(typed: job.typed, with: text, caretOffset: caretOffset)
+            outcome = AccessibilityTextReplacer.replace(typed: job.typed, with: text, caretOffset: caretOffset, commit: job.claim.commit)
             if outcome != .mismatch { break }
         }
         return outcome

@@ -255,12 +255,6 @@ public struct SyncSnippet: SyncItem, Codable {
         self.updatedAt = updatedAt
         self.modifiedAt = modifiedAt
     }
-
-    /// The same snippet in the sense that matters when two libraries first
-    /// meet: it would expand to the same thing.
-    public func looksLike(_ other: SyncSnippet) -> Bool {
-        name == other.name && shortcut == other.shortcut && content == other.content
-    }
 }
 
 public struct SyncGroup: SyncItem, Codable {
@@ -320,6 +314,8 @@ public enum SyncError: LocalizedError, Equatable, Sendable {
     case damaged
     case needsPassphrase
     case wrongPassphrase
+    case stillDownloading
+    case libraryUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -328,6 +324,8 @@ public enum SyncError: LocalizedError, Equatable, Sendable {
         case .damaged: "A sync file is damaged and was skipped."
         case .needsPassphrase: "This sync folder is encrypted. Enter its passphrase on this Mac."
         case .wrongPassphrase: "That passphrase doesn't open this sync folder."
+        case .stillDownloading: "The sync folder is still downloading. Typio will try again."
+        case .libraryUnavailable: "Typio couldn't read or save its library, so nothing was synced."
         }
     }
 }

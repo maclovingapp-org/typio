@@ -112,7 +112,9 @@ final class FolderSync {
         guard isAvailable else { return }
         let layout = SyncFolderLayout(chosen: chosen)
         do {
-            let manifest = try layout.prepare()
+            // Off the main thread: a file the cloud app hasn't downloaded yet can block
+            // for a long time, and expansions need the main thread too.
+            let manifest = try await Task.detached { try layout.prepare() }.value
             stop()
             self.layout = layout
             self.manifest = manifest
@@ -159,8 +161,17 @@ final class FolderSync {
             status = .failed(String(localized: "The sync folder can’t be found. Choose it again."))
             return
         }
+        // Right after login the cloud app may not have brought the folder back yet.
+        for delay in Self.resumeRetryDelays {
+            await connect(to: url)
+            guard layout == nil else { return }
+            try? await Task.sleep(for: delay)
+            guard layout == nil, defaults.data(forKey: SettingsKey.syncFolderBookmark) == bookmark else { return }
+        }
         await connect(to: url)
     }
+
+    static let resumeRetryDelays: [Duration] = [.seconds(15), .seconds(60), .seconds(300)]
 
     /// Stops syncing. This Mac keeps its library; the folder and other Macs are untouched.
     func disconnect() {
@@ -222,9 +233,9 @@ final class FolderSync {
     }
 
     /// Makes sure the key matches the folder's current encryption.
-    private func refreshEncryption() throws {
+    private func refreshEncryption() async throws {
         guard let layout else { return }
-        let manifest = try layout.readManifest()
+        let manifest = try await Task.detached { try layout.readManifest() }.value
         self.manifest = manifest
         isEncrypted = manifest.encryption != nil
         guard let encryption = manifest.encryption else {
@@ -258,17 +269,17 @@ final class FolderSync {
             needsAnotherSync = false
             status = .syncing
             do {
-                try refreshEncryption()
-                let local = readLocal()
+                try await refreshEncryption()
+                let local = try readLocal()
                 let input = FolderSyncWork.Input(
                     layout: layout, device: device, key: key,
                     local: local.content, localUsage: local.usage, localStats: stats.history,
                     baseline: state.baseline, appliedUsage: state.appliedUsage,
-                    forceWrite: forceNextWrite, baselineFile: baselineURL, now: .now
+                    forceWrite: forceNextWrite, pendingBaselineFile: pendingBaselineURL, now: .now
                 )
                 forceNextWrite = false
                 let output = try await Task.detached(priority: .utility) { try FolderSyncWork.run(input) }.value
-                apply(output, readAtStart: local.content, usageAtStart: local.usage)
+                try apply(output, readAtStart: local.content, usageAtStart: local.usage)
                 otherMacs = output.otherMacs
                 status = .synced(.now)
             } catch SyncError.needsPassphrase {
@@ -327,10 +338,12 @@ final class FolderSync {
     /// This Mac's library as plain values, from the library index (already in
     /// memory) rather than SwiftData. Times are each item's own edit time,
     /// which only matters on first connection; `SyncMerge.stamp` sets the rest.
-    private func readLocal() -> (content: SyncContent, usage: [UUID: SyncUsage]) {
+    private func readLocal() throws -> (content: SyncContent, usage: [UUID: SyncUsage]) {
         var content = SyncContent()
         var usage: [UUID: SyncUsage] = [:]
-        for record in library.recordsIncludingUsage {
+        // Anything missing here counts as deleted, so a failed read has to stop the sync.
+        guard let records = library.recordsIfLoaded else { throw SyncError.libraryUnavailable }
+        for record in records {
             content.snippets[record.id] = SyncSnippet(
                 id: record.id, name: record.name, shortcut: record.shortcut, content: record.content, notes: record.notes,
                 trigger: record.triggerOverride?.rawValue, isEnabled: record.isEnabled, isFavorite: record.isFavorite,
@@ -341,10 +354,10 @@ final class FolderSync {
                 usage[record.id] = SyncUsage(count: record.usageCount, lastUsedAt: record.lastUsedAt)
             }
         }
-        for group in (try? context.fetch(FetchDescriptor<SnippetGroup>())) ?? [] {
+        for group in try context.fetch(FetchDescriptor<SnippetGroup>()) {
             content.groups[group.id] = SyncGroup(id: group.id, name: group.name, sortOrder: group.sortOrder, createdAt: group.createdAt, modifiedAt: group.updatedAt)
         }
-        for exclusion in (try? context.fetch(FetchDescriptor<AppExclusion>())) ?? [] {
+        for exclusion in try context.fetch(FetchDescriptor<AppExclusion>()) {
             content.exclusions[exclusion.bundleIdentifier] = SyncExclusion(
                 bundleIdentifier: exclusion.bundleIdentifier, displayName: exclusion.displayName,
                 createdAt: exclusion.createdAt, modifiedAt: exclusion.createdAt
@@ -363,7 +376,7 @@ final class FolderSync {
     /// snippets whose merged version differs from what this Mac had are
     /// fetched and changed. An item edited here while the sync ran is left
     /// alone; the next sync carries that newer edit out instead.
-    private func apply(_ output: FolderSyncWork.Output, readAtStart start: SyncContent, usageAtStart: [UUID: SyncUsage]) {
+    private func apply(_ output: FolderSyncWork.Output, readAtStart start: SyncContent, usageAtStart: [UUID: SyncUsage]) throws {
         let target = output.content
 
         // Which snippets need changing, decided from plain values.
@@ -458,7 +471,7 @@ final class FolderSync {
 
         stats.apply(output.stats)
 
-        context.saveChanges()
+        guard context.saveChanges() else { throw SyncError.libraryUnavailable }
 
         var settingsChanged = false
         for (key, setting) in target.settings where SyncedSettings.value(forKey: key, in: defaults) != setting.value {
@@ -470,6 +483,12 @@ final class FolderSync {
             onSettingsApplied?()
         }
 
+        if output.didWrite {
+            // Atomic, and replaces the old one.
+            guard rename(pendingBaselineURL.path(percentEncoded: false), baselineURL.path(percentEncoded: false)) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
         state.baseline = output.document
         saveState()
     }
@@ -584,6 +603,8 @@ final class FolderSync {
 
     private var stateURL: URL { stateDirectory.appending(path: "folder-sync.json") }
     private var baselineURL: URL { stateDirectory.appending(path: "last-written.\(SyncFolderLayout.documentExtension)") }
+
+    private var pendingBaselineURL: URL { stateDirectory.appending(path: "pending.\(SyncFolderLayout.documentExtension)") }
 
     private func loadState() {
         guard let data = try? Data(contentsOf: stateURL), var saved = try? JSONDecoder().decode(LocalState.self, from: data) else {

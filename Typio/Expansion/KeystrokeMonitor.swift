@@ -24,10 +24,8 @@ nonisolated final class KeystrokeMonitor: @unchecked Sendable {
         var isFrontmostAppExcluded = false
         var isInputMethodComposing = false
         var frontmostBundleIdentifier: String?
-        /// True while an expansion is being inserted.
-        var isInjecting = false
-        /// Keystrokes typed during an insertion, replayed right after it.
-        var heldEvents: [HeldEvent] = []
+        /// Keystrokes typed while an expansion is being inserted, replayed right after it.
+        var held = HeldKeystrokes<HeldEvent>()
     }
 
     /// A private copy of a held keystroke. `@unchecked Sendable` is safe: the
@@ -39,6 +37,7 @@ nonisolated final class KeystrokeMonitor: @unchecked Sendable {
     private enum Verdict {
         case pass
         case hold
+        case release([HeldEvent])
         case expand(TextInjector.Job, swallow: Bool)
     }
 
@@ -173,9 +172,10 @@ nonisolated final class KeystrokeMonitor: @unchecked Sendable {
         }
 
         let verdict = state.withLock { state -> Verdict in
-            if state.isInjecting {
-                if let copy = event.copy() { state.heldEvents.append(HeldEvent(event: copy)) }
-                return .hold
+            if state.held.isHolding {
+                guard let copy = event.copy(), let released = state.held.hold(HeldEvent(event: copy)) else { return .hold }
+                state.engine.reset()
+                return .release(released)
             }
             // Secure Input (password fields, some terminals) blocks key events
             // anyway; Typio also stops listening rather than work around it.
@@ -190,11 +190,13 @@ nonisolated final class KeystrokeMonitor: @unchecked Sendable {
             case .passThrough:
                 return .pass
             case .expandAfterKeystroke(let match):
-                state.isInjecting = true
-                return .expand(job(for: match, delimiter: nil, app: state.frontmostBundleIdentifier), swallow: false)
+                let job = job(for: match, delimiter: nil, app: state.frontmostBundleIdentifier)
+                state.held.begin(job.claim, swallowed: nil)
+                return .expand(job, swallow: false)
             case .expandReplacingDelimiter(let match, let delimiter):
-                state.isInjecting = true
-                return .expand(job(for: match, delimiter: delimiter, app: state.frontmostBundleIdentifier), swallow: true)
+                let job = job(for: match, delimiter: delimiter, app: state.frontmostBundleIdentifier)
+                state.held.begin(job.claim, swallowed: event.copy().map { HeldEvent(event: $0) })
+                return .expand(job, swallow: true)
             }
         }
 
@@ -203,9 +205,13 @@ nonisolated final class KeystrokeMonitor: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         case .hold:
             return nil
+        case .release(let events):
+            logger.notice("An expansion didn't start in time; let the held keystrokes go")
+            replay(events)
+            return nil
         case .expand(let job, let swallow):
             injector.perform(job) { [weak self] charactersSaved in
-                self?.finishInjection()
+                self?.finishInjection(job.claim)
                 if let charactersSaved { self?.onExpansion?(job.snippetID, charactersSaved) }
             }
             return swallow ? nil : Unmanaged.passUnretained(event)
@@ -224,15 +230,12 @@ nonisolated final class KeystrokeMonitor: @unchecked Sendable {
     }
 
     /// Replays anything typed during the insertion, in order, after it.
-    private func finishInjection() {
-        let held = state.withLock { state -> [HeldEvent] in
-            state.isInjecting = false
-            defer { state.heldEvents.removeAll() }
-            return state.heldEvents
-        }
-        for held in held {
-            SyntheticKeyboard.replay(held.event)
-        }
+    private func finishInjection(_ claim: ExpansionClaim) {
+        replay(state.withLock { $0.held.finish(claim) })
+    }
+
+    private func replay(_ events: [HeldEvent]) {
+        for held in events { SyntheticKeyboard.replay(held.event) }
     }
 }
 

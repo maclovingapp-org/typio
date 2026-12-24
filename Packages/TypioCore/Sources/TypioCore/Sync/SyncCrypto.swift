@@ -13,10 +13,18 @@ public enum SyncCrypto {
     static let magic = Data("TYPIO-SEALED-1\n".utf8)
     /// OWASP's 2023 recommendation for PBKDF2-SHA256.
     public static let defaultIterations = 600_000
+    static let acceptedIterations = 1...10_000_000
     private static let checkPhrase = Data("typio-sync-folder".utf8)
 
     public static func isSealed(_ data: Data) -> Bool {
         data.starts(with: magic)
+    }
+
+    /// Reads only the start of the file.
+    public static func isSealed(fileAt url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: magic.count)) == magic
     }
 
     public static func seal(_ data: Data, with key: SymmetricKey) throws -> Data {
@@ -68,6 +76,11 @@ public enum SyncCrypto {
 
     /// The key for a folder, if the passphrase is right.
     public static func unlock(_ encryption: SyncFolderManifest.Encryption, passphrase: String) throws -> SymmetricKey {
+        // These come from a file in the folder. Values Typio never writes would crash
+        // the key derivation or keep it busy for hours.
+        guard acceptedIterations.contains(encryption.iterations), (8...1_024).contains(encryption.salt.count) else {
+            throw SyncError.damaged
+        }
         let key = deriveKey(passphrase: passphrase, salt: encryption.salt, iterations: encryption.iterations)
         guard try isKey(key, for: encryption) else { throw SyncError.wrongPassphrase }
         return key

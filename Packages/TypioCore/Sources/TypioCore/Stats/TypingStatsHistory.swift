@@ -41,7 +41,7 @@ public struct TypingStatCount: Hashable, Sendable {
     }
 
     public static func + (lhs: TypingStatCount, rhs: TypingStatCount) -> TypingStatCount {
-        TypingStatCount(characters: lhs.characters + rhs.characters, expansions: lhs.expansions + rhs.expansions)
+        TypingStatCount(characters: lhs.characters.addingClamped(rhs.characters), expansions: lhs.expansions.addingClamped(rhs.expansions))
     }
 }
 
@@ -125,6 +125,8 @@ extension TypingStatsHistory: Codable {
         rows = [:]
         for mac in try container.decode([Mac].self, forKey: .macs) {
             for day in mac.days {
+                // Days Typio never writes would make the charts run over millions of months.
+                guard day.day == TypingStatKey.estimateDay || (2000_01_01...9999_12_31).contains(day.day) else { continue }
                 for row in day.rows {
                     rows[TypingStatKey(device: mac.id, day: day.day, snippet: row.s)] = TypingStatCount(characters: row.c, expansions: row.n)
                 }

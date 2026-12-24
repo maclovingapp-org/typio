@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.2 — 2026-12-24
+
+- Folder sync can no longer delete snippets on your other Macs when a library fails to open or you quit in the middle of a sync.
+- An encrypted sync folder stays encrypted while its files are still downloading.
+- If an expansion gets stuck, your keyboard comes back after a moment.
+- Something you copy between two quick expansions is kept.
+- Connecting two large snippet libraries takes far less time.
+
 ## 2.3.1 — 2026-12-19
 
 - Typio has a new app icon: a yellow keyboard key with a pixel lightning bolt.

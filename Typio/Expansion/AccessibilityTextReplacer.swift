@@ -21,12 +21,14 @@ nonisolated enum AccessibilityTextReplacer {
         case mismatch
         /// A password or other secure field. Never touched.
         case secure
+        /// The expansion was given up before anything changed.
+        case abandoned
     }
 
     /// How long Typio waits on an unresponsive app before giving up.
     private static let messagingTimeout: Float = 0.25
 
-    static func replace(typed: String, with replacement: String, caretOffset: Int?) -> Outcome {
+    static func replace(typed: String, with replacement: String, caretOffset: Int?, commit: () -> Bool = { true }) -> Outcome {
         let systemWide = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(systemWide, messagingTimeout)
         guard let element: AXUIElement = copyAttribute(systemWide, kAXFocusedUIElementAttribute) else {
@@ -57,6 +59,7 @@ nonisolated enum AccessibilityTextReplacer {
             guard before == typed else { return .mismatch }
         }
 
+        guard commit() else { return .abandoned }
         guard setSelectedRange(of: element, to: CFRange(location: start, length: typedLength)),
               AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, replacement as CFString) == .success else {
             setSelectedRange(of: element, to: caret)
@@ -103,7 +106,10 @@ nonisolated enum AccessibilityTextReplacer {
     private static func selectedRange(of element: AXUIElement) -> CFRange? {
         guard let value: AXValue = copyAttribute(element, kAXSelectedTextRangeAttribute) else { return nil }
         var range = CFRange()
-        return AXValueGetValue(value, .cfRange, &range) ? range : nil
+        guard AXValueGetValue(value, .cfRange, &range) else { return nil }
+        // Some apps say NSNotFound (Int.max) for "no caret"; adding to it would overflow.
+        let sane = 0...Int(Int32.max)
+        return sane.contains(range.location) && sane.contains(range.length) ? range : nil
     }
 
     @discardableResult

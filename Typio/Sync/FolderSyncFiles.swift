@@ -39,10 +39,28 @@ nonisolated struct SyncFolderLayout: Sendable {
         let files = FileManager.default
         try files.createDirectory(at: macs, withIntermediateDirectories: true)
         try files.createDirectory(at: snapshots, withIntermediateDirectories: true)
-        if let manifest = try? readManifest() { return manifest }
+        // Only a folder without a manifest gets a new one. One that's there but can't be
+        // read yet (still downloading, say) must not be replaced: the new manifest would
+        // say the folder isn't encrypted, and every Mac would write its library in the clear.
+        if let manifest = try existingManifest() { return manifest }
         let manifest = SyncFolderManifest()
         try manifest.encoded().write(to: self.manifest, options: .atomic)
         return manifest
+    }
+
+    private func existingManifest() throws -> SyncFolderManifest? {
+        let files = FileManager.default
+        if files.fileExists(atPath: manifest.path(percentEncoded: false)) { return try readManifest() }
+        // iCloud Drive's stand-in for a file it hasn't downloaded.
+        if files.fileExists(atPath: root.appending(path: ".folder.json.icloud").path(percentEncoded: false)) {
+            try? files.startDownloadingUbiquitousItem(at: manifest)
+            throw SyncError.stillDownloading
+        }
+        // Encrypted files without a manifest: it hasn't arrived yet.
+        let documents = try files.contentsOfDirectory(at: macs, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == Self.documentExtension }
+        if documents.contains(where: { SyncCrypto.isSealed(fileAt: $0) }) { throw SyncError.stillDownloading }
+        return nil
     }
 
     func readManifest() throws -> SyncFolderManifest {
@@ -72,8 +90,9 @@ nonisolated enum FolderSyncWork {
         /// The totals this Mac last set locally, to tell its own new uses apart.
         let appliedUsage: [UUID: Int]
         let forceWrite: Bool
-        /// Where this Mac keeps its own copy of what it last wrote.
-        let baselineFile: URL
+        /// Where this Mac's own copy of what it writes goes. It becomes the next
+        /// sync's baseline only once the merged library has been saved here.
+        let pendingBaselineFile: URL
         let now: Date
     }
 
@@ -88,6 +107,8 @@ nonisolated enum FolderSyncWork {
         let duplicates: Set<UUID>
         /// What this Mac's file now holds: the next sync's baseline.
         let document: SyncDocument
+        /// Whether this sync wrote the file, and so left a pending baseline.
+        let didWrite: Bool
         let otherMacs: [SyncDevice: Date]
         let skippedFiles: Int
     }
@@ -132,7 +153,8 @@ nonisolated enum FolderSyncWork {
 
         var document = SyncDocument(device: input.device, writtenAt: input.now, content: merged, usage: ownUsage, stats: stats)
         let changed = input.baseline.map { $0.content != merged || $0.usage != ownUsage || $0.stats != stats } ?? true
-        if changed || input.forceWrite {
+        let didWrite = changed || input.forceWrite
+        if didWrite {
             try write(document, input)
         } else if let baseline = input.baseline {
             document = baseline
@@ -145,6 +167,7 @@ nonisolated enum FolderSyncWork {
             stats: stats,
             duplicates: duplicates,
             document: document,
+            didWrite: didWrite,
             otherMacs: Dictionary(remotes.documents.map { ($0.device, $0.writtenAt) }, uniquingKeysWith: { max($0, $1) }),
             skippedFiles: remotes.skipped
         )
@@ -173,6 +196,12 @@ nonisolated enum FolderSyncWork {
                 if SyncCrypto.isSealed(data) {
                     guard let key = input.key else { throw SyncError.needsPassphrase }
                     data = try SyncCrypto.open(data, with: key)
+                } else if input.key != nil {
+                    // Nothing vouches for an unprotected file in an encrypted folder: anyone
+                    // who can write there could plant snippets. A Mac that hasn't entered the
+                    // passphrase yet writes a sealed file as soon as it has.
+                    skipped += 1
+                    continue
                 }
                 let document = try SyncDocument.decode(data)
                 guard document.device.id != input.device.id else { continue }
@@ -196,11 +225,16 @@ nonisolated enum FolderSyncWork {
 
     /// Writes this Mac's file to the folder, and the same bytes, unsealed, to
     /// its own copy (the baseline next time), encoding the library once.
+    ///
+    /// The copy waits under another name until the merged library is saved. If
+    /// Typio quit in between with the baseline already in place, everything that
+    /// had just arrived from other Macs would look deleted here at the next
+    /// launch, and the deletion would spread to them.
     private static func write(_ document: SyncDocument, _ input: Input) throws {
         let plain = try document.encoded()
         try sealIfNeeded(plain, input).write(to: input.layout.document(for: input.device.id), options: .atomic)
-        try FileManager.default.createDirectory(at: input.baselineFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try plain.write(to: input.baselineFile, options: .atomic)
+        try FileManager.default.createDirectory(at: input.pendingBaselineFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try plain.write(to: input.pendingBaselineFile, options: .atomic)
     }
 
     /// One snapshot per Mac per day, as a regular Typio export; older ones are removed.
